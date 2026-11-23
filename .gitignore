@@ -14,3 +14,7 @@ npm-debug.log*
 *.env
 
 uploads/
+
+checkout_screenshots/
+results.json
+*_results.json

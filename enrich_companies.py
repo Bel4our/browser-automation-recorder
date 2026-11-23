@@ -184,14 +184,12 @@ def process_company(row: dict, api_key: str, model: str) -> None:
     company_name = row["company_name"]
     raw_web = row["web"]
 
-    # 4.1 Normalize URL
     home_url = normalize_url(raw_web)
     if not home_url:
         logger.info("[%s] Empty web column -> status=%s (%s)", company_name, int(CompanyStatus.NO_WEBSITE), CompanyStatus.NO_WEBSITE.name)
         update_status_only(company_id, CompanyStatus.NO_WEBSITE)
         return
 
-    # 4.2 Fetch home page and find Impressum link
     try:
         home_html, final_home_url = fetch_html(home_url)
     except requests.RequestException as exc:
@@ -205,9 +203,8 @@ def process_company(row: dict, api_key: str, model: str) -> None:
         update_status_only(company_id, CompanyStatus.NO_IMPRESSUM_LINK_FOUND)
         return
 
-    time.sleep(0.5)  # politeness delay
+    time.sleep(0.5)   
 
-    # 4.3 Fetch Impressum page and extract visible text
     try:
         impressum_html, resolved_impressum_url = fetch_html(impressum_url)
     except requests.RequestException as exc:
@@ -217,7 +214,6 @@ def process_company(row: dict, api_key: str, model: str) -> None:
 
     visible_text = extract_visible_text(impressum_html)
 
-    # 4.4 Optimize text (token budget)
     optimized_text, stats = optimize_impressum_text(visible_text)
     logger.info(
         "[%s] Impressum=%s | chars: %d -> %d | est_tokens: %d -> %d | strategy=%s",
@@ -230,7 +226,6 @@ def process_company(row: dict, api_key: str, model: str) -> None:
         stats["strategy"],
     )
 
-    # 4.5 Call DeepSeek
     try:
         parsed_json = call_deepseek(optimized_text, api_key=api_key, model=model)
     except DeepSeekTransportError as exc:
@@ -238,7 +233,6 @@ def process_company(row: dict, api_key: str, model: str) -> None:
         update_status_only(company_id, CompanyStatus.ERROR)
         return
 
-    # 4.6 Decide status & save
     status, mapped = evaluate_extraction(parsed_json, fallback_company_name=company_name)
     update_enrichment_result(company_id, status, resolved_impressum_url, mapped)
     logger.info("[%s] Saved status=%s (%s) | address=%s", company_name, int(status), status.name, mapped["postal_address"])
