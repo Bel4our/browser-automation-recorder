@@ -18,3 +18,7 @@ uploads/
 checkout_screenshots/
 results.json
 *_results.json
+extensions/
+.playwright-browsers/
+.chrome-profile/
+address_video/

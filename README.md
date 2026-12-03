@@ -21,6 +21,22 @@
 
 ---
 
+## Magento address recording with QWFV (Task 5)
+
+Use Python 3.11 or newer and install the dependencies and Chromium as described above. Download the [QWFV extension](https://download.qaddress.com/test/qwfv-integration-chrome-extension-1.0.0.zip), extract it to `extensions/qwfv` and check that `extensions/qwfv/manifest.json` exists. Set the `DB_*` values and `DEEPSEEK_API_KEY` in `.env`, and start the Docker stack with `docker compose up --build -d`.
+
+```bash
+python capture_address_video.py --limit 1 --stop-on-first
+python capture_address_video.py --company "Example GmbH"
+python capture_address_video.py --company "Example GmbH" --replace
+```
+
+The script runs a visible persistent Chromium profile in `.chrome-profile`, uses the existing Magento agent to reach checkout, records the address entry, and uploads a successful recording to the service. Set `QWFV_EXTENSION_DIR` and `QWFV_PROFILE_DIR` in `.env` or use `--extension-dir` and `--profile-dir` to choose other paths. Use `--server`, `--video-dir` and `--output` to change the service URL, local video directory and results JSON. A working DeepSeek API key is needed for the checkout agent and missing-address extraction.
+
+The provided QWFV archive has a content script and no background service worker. The script checks for its injected stylesheet on the checkout page. It preserves address fields that already match the company record and records `city_preexisting` separately from `city_autofilled`. A matching street that is already present is retained and reported with `street_suggested: false`. Use a fresh profile when the recording needs to demonstrate the full address-entry flow. The script records an error for a company when checkout, address suggestions, recording, or upload fails and continues with the next company. Local recordings are saved in `address_video/`, and per-company results in `address_results.json`.
+
+---
+
 ## Magento Add-to-Cart & Checkout AI Agent (Task 4)
 
 Standalone script (`magento_cart_agent.py`) that launches Playwright Chromium over CDP, connects `browser-use==1.0.6` with DeepSeek to the same browser session, autonomously adds a product to cart, verifies `localStorage['mage-cache-storage']` via the custom `verify_magento_cart` tool, detects Cloudflare / non-Magento platforms, and captures a screenshot of the shipping address checkout form.
