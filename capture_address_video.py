@@ -8,7 +8,9 @@ import re
 import uuid
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
+from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
 from psycopg2.extras import RealDictCursor
@@ -22,6 +24,7 @@ from video_client import UploadVideo
 
 ADDRESS_FIELDS = ("postcode", "city", "street", "house_no")
 SUGGESTIONS = ".q-autocomplete-suggestion, [role=option], [role=listbox] li"
+POSTCODE_FIELDS = 'input[name="postcode"], input[autocomplete="postal-code"], input[name="billing[postcode]"]'
 
 
 def companies(company, limit, replace=False):
@@ -73,13 +76,44 @@ async def first_visible(page, selector):
     raise RuntimeError(f"Visible field not found: {selector}")
 
 
+async def legacy_cart_verified(page):
+    cart_link = page.locator('a[href*="checkout/cart"]').first
+    if not await cart_link.count():
+        return False
+    href = await cart_link.get_attribute("href")
+    cart_url = urljoin(page.url, href or "")
+    if urlparse(cart_url).netloc != urlparse(page.url).netloc:
+        return False
+    response = await page.request.get(cart_url, timeout=30000)
+    if not response.ok:
+        return False
+    soup = BeautifulSoup(await response.text(), "html.parser")
+    return bool(soup.select_one('#shopping-cart-table tbody tr .product-name, #shopping-cart-table tbody tr a.product-image'))
+
+
+async def find_checkout_postcode(page):
+    try:
+        return await first_visible(page, POSTCODE_FIELDS)
+    except RuntimeError:
+        guest = page.locator('[id="login:guest"]')
+        continue_button = page.locator('#onepage-guest-register-button')
+        if not await guest.count() or not await guest.is_visible() or not await continue_button.count():
+            raise
+        await guest.check()
+        await continue_button.click()
+        await page.locator('input[name="billing[postcode]"]').first.wait_for(state="visible", timeout=15000)
+        return await first_visible(page, POSTCODE_FIELDS)
+
+
 async def click_smoothly(page, locator, cursor):
     visible = await locator.evaluate("""element => {
         const rect = element.getBoundingClientRect();
         const x = rect.left + rect.width / 2;
         const y = rect.top + rect.height / 2;
         const hit = document.elementFromPoint(x, y);
-        return hit === element || element.contains(hit);
+        const input = element.matches('input, select, textarea');
+        const fits = !input || (rect.top >= 80 && rect.bottom <= window.innerHeight - 40);
+        return fits && (hit === element || element.contains(hit));
     }""")
     if not visible:
         await locator.evaluate("""element => new Promise(resolve => {
@@ -160,7 +194,13 @@ def suggestion_matches(text, value, postcode=None, city=None):
 
 def normalize_street(value):
     text = " ".join(value.strip().casefold().split())
-    return re.sub(r"str\.?(?=\s|$)", "strasse", text)
+    text = re.sub(r"str\.?(?=\s|$)", "strasse", text)
+    text = re.sub(r"\s+strasse(?=\s|$)", "strasse", text)
+    return re.sub(r"(?<=\d)\s+(?=[a-z]\b)", "", text)
+
+
+def normalize_house_number(value):
+    return re.sub(r"(?<=\d)\s+(?=[a-z]\b)", "", value.strip().casefold())
 
 
 async def choose_suggestion(page, field, value, cursor, postcode=None, city=None):
@@ -188,10 +228,10 @@ async def choose_suggestion(page, field, value, cursor, postcode=None, city=None
 
 
 async def record_address(page, row, path, width, height):
-    postcode = await first_visible(page, 'input[name="postcode"], input[autocomplete="postal-code"]')
-    city = await first_visible(page, 'input[name="city"], input[autocomplete="address-level2"]')
-    street = await first_visible(page, 'input[name="street[0]"], input[name="street"], input[autocomplete="address-line1"]')
-    country = await first_visible(page, 'select[name="country_id"], select[autocomplete="country"]')
+    postcode = await first_visible(page, POSTCODE_FIELDS)
+    city = await first_visible(page, 'input[name="city"], input[autocomplete="address-level2"], input[name="billing[city]"]')
+    street = await first_visible(page, 'input[name="street[0]"], input[name="street"], input[autocomplete="address-line1"], input[name="billing[street][]"]')
+    country = await first_visible(page, 'select[name="country_id"], select[autocomplete="country"], select[name="billing[country_id]"]')
     await postcode.scroll_into_view_if_needed()
     await page.evaluate(INJECT_EFFECTS_SCRIPT)
     cursor = [width / 2, height / 2]
@@ -230,7 +270,7 @@ async def record_address(page, row, path, width, height):
             house = page.get_by_label(re.compile(r"hausnummer|house\s*(number|no)", re.I))
         separate_house = await house.count() and await house.first.is_visible()
         if separate_house:
-            if (await house.first.input_value()).strip().casefold() != row["house_no"].strip().casefold():
+            if normalize_house_number(await house.first.input_value()) != normalize_house_number(row["house_no"]):
                 await clear_field(page, house.first, cursor)
                 await type_humanly(page, row["house_no"])
         elif street_value != full_street:
@@ -245,7 +285,7 @@ async def record_address(page, row, path, width, height):
         expected_final_street = expected_street if separate_house else full_street
         if normalize_street(await street.input_value()) != expected_final_street:
             raise RuntimeError("Street does not match the requested address")
-        if separate_house and (await house.first.input_value()).strip().casefold() != row["house_no"].strip().casefold():
+        if separate_house and normalize_house_number(await house.first.input_value()) != normalize_house_number(row["house_no"]):
             raise RuntimeError("House number does not match the requested address")
         return autofilled, city_preexisting and city_matches, street_suggested
     finally:
@@ -291,10 +331,12 @@ async def run(args):
                                   browser=browser, tools=cart_agent.tools, use_vision=False)
                     await agent.run(max_steps=args.max_steps, timeout=args.timeout)
                     ground = await cart_agent.inspect_site_ground_truth(cart_agent._CURRENT_CDP_URL, url)
-                    if not ground["cart"]["in_cart"]:
-                        raise RuntimeError("Magento cart could not be verified")
                     page = context.pages[-1]
-                    await first_visible(page, 'input[name="postcode"], input[autocomplete="postal-code"]')
+                    if not ground["cart"]["in_cart"] and not (
+                        ground["platform"] == "magento" and await legacy_cart_verified(page)
+                    ):
+                        raise RuntimeError("Magento cart could not be verified")
+                    await find_checkout_postcode(page)
                     styles = page.locator('link[href^="chrome-extension://"][href*="qAutocomplete.css"]')
                     if not await styles.count():
                         raise RuntimeError("QWFV content script was not detected")

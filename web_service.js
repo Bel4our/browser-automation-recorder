@@ -4,6 +4,7 @@ const { Pool } = require('pg');
 const { execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const watchRoutes = require('./watch');
 
 const app = express();
 const PORT = 3000;
@@ -25,9 +26,11 @@ const pool = new Pool({
 });
 
 async function initDb(retries = 30, delayMs = 2000) {
+    const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
     for (let i = 0; i < retries; i++) {
+        let client;
         try {
-            const client = await pool.connect();
+            client = await pool.connect();
             console.log('Connected to PostgreSQL successfully');
 
             await client.query(`
@@ -49,47 +52,22 @@ async function initDb(retries = 30, delayMs = 2000) {
             await client.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending';`);
             await client.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS error_message TEXT;`);
 
-            await client.query(`
-                CREATE TABLE IF NOT EXISTS companies (
-                    id SERIAL PRIMARY KEY,
-                    company_name TEXT NOT NULL UNIQUE,
-                    language TEXT,
-                    country TEXT,
-                    postcode TEXT,
-                    city TEXT,
-                    street TEXT,
-                    house_no TEXT,
-                    web TEXT,
-                    status INTEGER,
-                    impressum_url TEXT,
-                    legal_name TEXT,
-                    postal_address TEXT,
-                    handelsregister TEXT,
-                    vat_number TEXT,
-                    phone TEXT,
-                    email TEXT,
-                    responsible_person TEXT,
-                    raw_json JSONB,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                );
-            `);
-
-            client.release();
+            await client.query(schema);
             return;
         } catch (err) {
-            console.log(`Waiting for database to be ready... (${i + 1}/${retries})`);
-            await new Promise((res) => setTimeout(res, delayMs));
+            console.error(`Database initialization failed (${i + 1}/${retries}):`, err.message);
+        } finally {
+            if (client) client.release();
         }
+        await new Promise((res) => setTimeout(res, delayMs));
     }
     console.error('Could not connect to PostgreSQL. Exiting.');
     process.exit(1);
 }
 
-initDb();
-
 const upload = multer({ dest: UPLOADS_DIR });
 const csvUpload = multer({ storage: multer.memoryStorage() });
+app.use(watchRoutes(pool));
 app.use(express.json());
 
 function parseCsvSemicolon(text) {
@@ -340,6 +318,10 @@ app.post('/upload_companies', csvUpload.any(), async (req, res) => {
     }
 });
 
+const companyFields = `id, company_name, language, country, postcode, city, street,
+    house_no, web, status, impressum_url, legal_name, postal_address, handelsregister,
+    vat_number, phone, email, responsible_person, raw_json, created_at, updated_at, video_opened`;
+
 app.get('/companies', async (req, res) => {
     try {
         const statusParam = req.query.status;
@@ -349,13 +331,13 @@ app.get('/companies', async (req, res) => {
                 return res.status(400).json({ error: 'Invalid status query parameter' });
             }
             const result = await pool.query(
-                'SELECT * FROM companies WHERE status = $1 ORDER BY id ASC;',
+                `SELECT ${companyFields} FROM companies WHERE status = $1 ORDER BY id ASC;`,
                 [statusCode]
             );
             return res.status(200).json(result.rows);
         }
 
-        const result = await pool.query('SELECT * FROM companies ORDER BY id ASC;');
+        const result = await pool.query(`SELECT ${companyFields} FROM companies ORDER BY id ASC;`);
         return res.status(200).json(result.rows);
     } catch (err) {
         console.error('GET /companies error:', err.message);
@@ -367,7 +349,7 @@ app.get('/companies/:company_name', async (req, res) => {
     const companyName = req.params.company_name;
     try {
         const result = await pool.query(
-            'SELECT * FROM companies WHERE company_name = $1;',
+            `SELECT ${companyFields} FROM companies WHERE company_name = $1;`,
             [companyName]
         );
         if (result.rows.length === 0) {
@@ -399,7 +381,8 @@ app.post(
         }
 
         const sanitized = sanitizeCompany(companyName);
-        const finalFilename = `${sanitized}.webm`;
+        const extension = path.extname(videoFile.originalname).toLowerCase();
+        const finalFilename = sanitized + (extension === '.mp4' ? '.mp4' : '.webm');
         const finalFilePath = path.join(UPLOADS_DIR, finalFilename);
         const sidecarPath = `${finalFilePath}.zoom.json`;
 
@@ -553,11 +536,6 @@ app.get('/media/:filename', (req, res) => {
     if (!fs.existsSync(filePath)) {
         return res.status(404).send('File not found');
     }
-    if (req.params.filename.endsWith('.json')) {
-        res.setHeader('Content-Type', 'application/json');
-    } else {
-        res.setHeader('Content-Type', 'video/webm');
-    }
     res.sendFile(filePath);
 });
 
@@ -570,6 +548,8 @@ app.get('/videos', async (req, res) => {
     }
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Web Service running on port ${PORT}`);
+initDb().then(() => {
+    app.listen(PORT, '0.0.0.0', () => {
+        console.log(`Web Service running on port ${PORT}`);
+    });
 });

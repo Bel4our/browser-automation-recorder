@@ -1,0 +1,17 @@
+.env
+*.env
+.env.*
+.git
+node_modules
+venv
+.venv
+__pycache__
+.pytest_cache
+.chrome-profile
+.playwright-browsers
+extensions
+address_video
+video
+uploads
+checkout_screenshots
+*results.json

@@ -18,6 +18,7 @@ COPY package*.json ./
 RUN npm install --omit=dev
 
 RUN pip3 install --no-cache-dir --break-system-packages \
+    python-dotenv \
     psycopg2-binary \
     requests \
     beautifulsoup4 \
@@ -26,7 +27,8 @@ RUN pip3 install --no-cache-dir --break-system-packages \
 COPY . /app
 
 COPY apache.conf /etc/apache2/sites-available/000-default.conf
-RUN chmod +x /app/entrypoint.sh
+RUN apache2ctl configtest
+RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh
 
 EXPOSE 80
 

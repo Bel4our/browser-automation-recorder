@@ -12,12 +12,57 @@
    ```env
    DEEPSEEK_API_KEY=your_deepseek_api_key_here
    DEEPSEEK_MODEL=deepseek-chat
-   DB_HOST=localhost
+   DB_HOST=127.0.0.1
    DB_PORT=5432
    DB_NAME=videos
    DB_USER=video_user
    DB_PASSWORD=video_pass
+   VIDEO_BASE_URL=http://localhost:8000
+   VIDEO_LINK_SECRET=
    ```
+
+   Generate a secret once with `python -c "import secrets; print(secrets.token_hex(32))"`. Paste the result after `VIDEO_LINK_SECRET=` in your local `.env` before starting Compose. Keep it out of version control.
+
+---
+
+## Shareable video player (Task 6)
+
+Apache forwards all requests to Node.js and Express. The player routes `GET /watch` and `POST /watch_progress` use the existing PostgreSQL connection pool. At startup the service applies `schema.sql` to new and existing databases without clearing videos or watch times. The Python CLI generates the links.
+
+1. Start the services and wait for the API to respond.
+
+   ```bash
+   docker compose up --build -d
+   curl http://localhost:8000/companies
+   ```
+
+2. Use a company with a recording from Task 5 or upload a matching pair for a local test.
+
+   ```bash
+   curl -F "file=@input.csv" http://localhost:8000/upload_companies
+   curl -F "company_name=MagentoDev_Berlin" -F "file=@video/MagentoDev_Berlin.webm" http://localhost:8000/upload
+   ```
+
+   The company name must match the CSV exactly. Uploading again replaces that company's recording. On Windows use `curl.exe`.
+
+3. Generate links for one company or for every remaining company with a video.
+
+   ```bash
+   docker compose exec web python3 make_video_links.py --company "MagentoDev_Berlin"
+   docker compose exec web python3 make_video_links.py
+   ```
+
+   From the host you can also run `python make_video_links.py` with the local `DB_*` settings. The script prints one URL per newly issued link. Set `VIDEO_BASE_URL` to the address visitors can reach or pass `--base-url https://video.example.org`. Existing links are skipped. Use `--force` to print them again. With the same secret the HMAC-SHA256 tokens stay the same. After changing the secret, recreate the web container and run `docker compose exec web python3 make_video_links.py --force` to replace the stored tokens and invalidate old links.
+
+4. Open a printed URL, play the video, pause, seek and close the tab. The player reports elapsed playback time on completion or page exit. A completed video shows **Try our Demo Shop** without redirecting. Check the stored result with
+
+   ```bash
+   docker compose exec db psql -U video_user -d videos -c "SELECT company_name, video_opened FROM companies WHERE link_token IS NOT NULL;"
+   ```
+
+   The server ignores views of 5 seconds or less. Longer views are rounded to whole seconds and PostgreSQL keeps the maximum per company. Missing IDs return HTTP 400. Invalid links and missing videos return the same HTTP 404 response.
+
+Anyone with a link can open it. The tokens hide sequential company IDs. The existing directory, upload and video APIs and direct media URLs are still accessible in this development stack. Restrict access to those APIs before exposing the server publicly.
 
 ---
 
@@ -104,6 +149,7 @@ curl -X POST http://127.0.0.1:8000/jobs/1/process
 ## Tests & Shutdown
 
 ```bash
-pytest -v
+python -m pytest -v
+node --test tests/watch.test.js
 docker compose down
 ```

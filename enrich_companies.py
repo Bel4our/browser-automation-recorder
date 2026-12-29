@@ -6,10 +6,10 @@ import time
 from pathlib import Path
 from typing import Optional
 
-import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 import requests
 
+from database import get_connection
 from impressum import (
     CompanyStatus,
     DeepSeekTransportError,
@@ -43,42 +43,8 @@ def load_dotenv_stdlib(dotenv_path: Path = Path(".env")) -> None:
             os.environ[key] = value
 
 
-def get_connection():
-    return psycopg2.connect(
-        host=os.environ.get("DB_HOST", "localhost"),
-        port=int(os.environ.get("DB_PORT", "5432")),
-        dbname=os.environ.get("DB_NAME", "videos"),
-        user=os.environ.get("DB_USER", "video_user"),
-        password=os.environ.get("DB_PASSWORD", "video_pass"),
-    )
-
-
 def ensure_schema() -> None:
-    sql = """
-    CREATE TABLE IF NOT EXISTS companies (
-        id                 SERIAL PRIMARY KEY,
-        company_name       TEXT NOT NULL UNIQUE,
-        language           TEXT,
-        country            TEXT,
-        postcode           TEXT,
-        city               TEXT,
-        street             TEXT,
-        house_no           TEXT,
-        web                TEXT,
-        status             INTEGER,
-        impressum_url      TEXT,
-        legal_name         TEXT,
-        postal_address     TEXT,
-        handelsregister    TEXT,
-        vat_number         TEXT,
-        phone              TEXT,
-        email              TEXT,
-        responsible_person TEXT,
-        raw_json           JSONB,
-        created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    """
+    sql = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
     conn = get_connection()
     try:
         with conn:

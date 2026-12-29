@@ -1,2 +1,5 @@
+#!/bin/sh
+set -e
+
 node /app/web_service.js &
-apache2ctl -D FOREGROUND
+exec apache2ctl -D FOREGROUND
